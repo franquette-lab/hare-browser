@@ -27,7 +27,7 @@ ssh -i $KEY $SERVER $REMOTE_CMD
 
 Write-Host "=== 4. Rapatriement des binaires dans Telechargements ===" -ForegroundColor Cyan
 try {
-    Remove-Item "$DOWNLOADS\Hare-Browser-1.0.3-*" -Force -ErrorAction Stop
+    Remove-Item "$DOWNLOADS\Hare-Browser-1.0.4-*" -Force -ErrorAction Stop
 } catch {
     Write-Warning "Impossible de supprimer un ancien fichier (peut-etre verrouille par VirtualBox) : $_"
 }

@@ -15,5 +15,6 @@ images/OLD/
 *.deb
 *.AppImage
 *.exe
+*.patch
 dist/
 out/

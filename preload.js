@@ -222,6 +222,7 @@ onActivePanelChanged: (callback) => {
                 return ipcRenderer.invoke("nanobrowser-ask-ollama", options);
             },
             getOllamaStatus: (model) => ipcRenderer.invoke("ollama-get-status", model),
+            setupOllama: (options) => ipcRenderer.invoke("ollama-setup", options),
             onOllamaStatusChanged: (callback) =>
                 ipcRenderer.on("ollama-status-changed", (_event, status) => callback(status))
         },

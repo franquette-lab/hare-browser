@@ -81,16 +81,35 @@ const os = require("os");
 const { spawn } = require("child_process");
 const { execFile } = require("child_process");
 const HareI18n = require("./i18n.js");
+const {
+    createOllamaService,
+    resolveBaseUrl,
+    bringWindowToFront,
+    downloadFile: downloadFileResumable
+} = require("./ollama-service.js");
 
 const DEFAULT_OLLAMA_MODEL = "qwen2.5:1.5b";
-const OLLAMA_BASE_URL = "http://127.0.0.1:11434";
+// Respecte OLLAMA_HOST (comme le client officiel) ; 127.0.0.1:11434 par défaut.
+const OLLAMA_BASE_URL = resolveBaseUrl(process.env);
 const OLLAMA_REQUEST_TIMEOUT_MS = 15 * 60 * 1000;
 const OLLAMA_MODEL_LOAD_TIMEOUT_MS = 5 * 60 * 1000;
 const OLLAMA_STARTUP_TIMEOUT_MS = 60 * 1000;
 
-//const OLLAMA_INSTALLER_URL = "https://ollama.com/download/OllamaSetup.exe";
-const OLLAMA_INSTALLER_URL =
-    "https://github.com/ollama/ollama/releases/latest/download/OllamaSetup.exe";
+// Journal persistant : la console n'est pas visible dans l'application Windows compilée.
+function ollamaLog(message, data) {
+    try {
+        const file = path.join(app.getPath("userData"), "ollama-hare.log");
+        try { if (fs.statSync(file).size > 512 * 1024) fs.renameSync(file, `${file}.old`); } catch {}
+        fs.appendFileSync(file, `[${new Date().toISOString()}] ${message}${data ? " " + JSON.stringify(data) : ""}\n`, "utf8");
+    } catch {}
+}
+
+// Détection / démarrage / installation / modèle : voir ollama-service.js (testé : npm test).
+const ollamaService = createOllamaService({
+    baseUrl: OLLAMA_BASE_URL,
+    userDataPath: () => app.getPath("userData"),
+    log: ollamaLog
+});
 
 let currentLanguage = "en";
 let ollamaStatus = {
@@ -100,8 +119,7 @@ let ollamaStatus = {
     checkedAt: null
 };
 let ollamaRequestSequence = 0;
-let ollamaStartupPromise = null;
-let ollamaInstallationPromise = null;
+let ollamaSetupAbort = null; // AbortController du parcours installation / téléchargement en cours
 
 let applicationMenuTemplate = null;
 
@@ -281,29 +299,6 @@ function getAppIconPath() {
         return path.join(__dirname, "resources", "icon.ico");
     }
     return path.join(__dirname, "build", "icon.png");
-}
-
-function getOllamaExePath() {
-    if (process.platform === "win32") {
-        const candidate = path.join(
-            process.env.LOCALAPPDATA || "",
-            "Programs",
-            "Ollama",
-            "ollama.exe"
-        );
-        return fs.existsSync(candidate) ? candidate : null;
-    }
-
-    const linuxCandidates = [
-        "/usr/local/bin/ollama",
-        "/usr/bin/ollama",
-        "/snap/bin/ollama",
-        path.join(os.homedir(), ".local", "bin", "ollama")
-    ];
-    for (const candidate of linuxCandidates) {
-        if (fs.existsSync(candidate)) return candidate;
-    }
-    return null;
 }
 
 function requestOllama({ method = "GET", route, payload = null, timeoutMs = OLLAMA_REQUEST_TIMEOUT_MS, log = true } = {}) {
@@ -1217,187 +1212,41 @@ let isDarkModeForced = false;
   let isAiSidebarWide = false;
   let lastAiSidebarWidth = 300;
 
-let ollamaProgressWin = null;
+// Progression du parcours d'installation : publiée dans le volet Assistant IA. Aucune fenêtre séparée : rien ne
+// peut donc être masqué derrière une autre application (par ex. l'interface qu'Ollama ouvre après son installation).
+let lastOllamaSetupStatus = null;
+let lastOllamaSetupProgressAt = 0;
 
-function openOllamaProgressWindow() {
-    if (ollamaProgressWin && !ollamaProgressWin.isDestroyed()) {
-        ollamaProgressWin.focus();
-        return ollamaProgressWin;
+function reportOllamaSetupProgress(state, progress, { force = false } = {}) {
+    const now = Date.now();
+    if (!force && now - lastOllamaSetupProgressAt < 150) return;
+    lastOllamaSetupProgressAt = now;
+    lastOllamaSetupStatus = { state, endpoint: OLLAMA_BASE_URL, model: DEFAULT_OLLAMA_MODEL, installed: false, loaded: false, progress };
+    publishOllamaStatus(lastOllamaSetupStatus);
+}
+
+// Ramène Hare Browser devant les autres fenêtres (sans « alwaysOnTop » permanent).
+function bringHareToFront() {
+    try {
+        bringWindowToFront(win);
+    } catch (error) {
+        ollamaLog("retour au premier plan impossible", { message: error.message });
     }
-
-    ollamaProgressWin = new BrowserWindow({
-        width: 420,
-        height: 190,
-        parent: win && !win.isDestroyed() ? win : undefined,
-        modal: false,
-        frame: false,
-        resizable: false,
-        alwaysOnTop: true,
-        backgroundColor: isDarkModeForced ? "#252526" : "#ffffff",
-        webPreferences: {
-            contextIsolation: true,
-            nodeIntegration: false,
-            sandbox: true
-        }
-    });
-
-    const isFr = currentLanguage === "fr";
-    const bg = isDarkModeForced ? "#252526" : "#ffffff";
-    const fg = isDarkModeForced ? "#f3f4f6" : "#1f2937";
-    const subFg = isDarkModeForced ? "#9ca3af" : "#4b5563";
-    const border = isDarkModeForced ? "#3f3f46" : "#e5e7eb";
-    const trackBg = isDarkModeForced ? "#3f3f46" : "#e5e7eb";
-
-    const html = `<!doctype html>
-    <html>
-    <head>
-        <meta charset="utf-8">
-        <style>
-            body {
-                margin: 0; padding: 20px 24px;
-                font-family: 'Segoe UI', system-ui, sans-serif;
-                background: ${bg}; color: ${fg};
-                border: 1px solid ${border}; border-radius: 10px;
-                box-sizing: border-box; height: 100vh;
-                display: flex; flex-direction: column; justify-content: center;
-                user-select: none;
-            }
-            h3 { margin: 0 0 8px 0; font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
-            p { margin: 0 0 14px 0; font-size: 12.5px; color: ${subFg}; }
-            .track { width: 100%; height: 8px; background: ${trackBg}; border-radius: 999px; overflow: hidden; }
-            .bar { height: 100%; width: 0%; background: #2563eb; border-radius: 999px; transition: width 0.2s ease; }
-            .bar.indeterminate { width: 40%; animation: slide 1.2s infinite ease-in-out; }
-            @keyframes slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(260%); } }
-            .stats { margin-top: 8px; font-size: 11.5px; color: ${subFg}; text-align: right; font-variant-numeric: tabular-nums; }
-        </style>
-    </head>
-    <body>
-        <h3>🤖 ${isFr ? "Installation de l'assistant IA (Ollama)" : "Installing AI Assistant (Ollama)"}</h3>
-        <p id="step">${isFr ? "Préparation du téléchargement..." : "Preparing download..."}</p>
-        <div class="track"><div id="bar" class="bar indeterminate"></div></div>
-        <div id="stats" class="stats"></div>
-        <script>
-            window.updateOllamaProgress = ({ step, percent, stats, indeterminate }) => {
-                if (step) document.getElementById("step").textContent = step;
-                if (stats !== undefined) document.getElementById("stats").textContent = stats;
-                const bar = document.getElementById("bar");
-                if (indeterminate) {
-                    bar.classList.add("indeterminate");
-                    bar.style.width = "40%";
-                } else if (typeof percent === "number") {
-                    bar.classList.remove("indeterminate");
-                    bar.style.width = Math.max(0, Math.min(100, percent)) + "%";
-                }
-            };
-        </script>
-    </body>
-    </html>`;
-
-    ollamaProgressWin.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html));
-    ollamaProgressWin.on("closed", () => { ollamaProgressWin = null; });
-    return ollamaProgressWin;
 }
 
-function updateOllamaProgressWindow(payload) {
-    if (!ollamaProgressWin || ollamaProgressWin.isDestroyed()) return;
-    ollamaProgressWin.webContents.executeJavaScript(
-        `window.updateOllamaProgress?.(${JSON.stringify(payload)})`
-    ).catch(() => {});
+async function downloadFile(url, destination, onProgress = null, signal = null) {
+    await downloadFileResumable({ urls: url, destination, transport: https, onProgress, signal });
 }
 
-function closeOllamaProgressWindow() {
-    if (ollamaProgressWin && !ollamaProgressWin.isDestroyed()) {
-        ollamaProgressWin.close();
-    }
-    ollamaProgressWin = null;
-}
-
-async function downloadFile(url, destination, onProgress = null) {
-    await fsPromises.rm(destination, { force: true });
-
-    return new Promise((resolve, reject) => {
-        let settled = false;
-        let file = null;
-        let request = null;
-
-        const fail = (error) => {
-            if (settled) return;
-            settled = true;
-            if (request) request.destroy();
-
-            const removePartialFile = () =>
-                fsPromises.rm(destination, { force: true }).catch(() => {});
-
-            if (file && !file.closed) {
-                const closed = new Promise((closeResolve) => file.once("close", closeResolve));
-                file.destroy();
-                void closed.then(removePartialFile).finally(() => reject(error));
-            } else {
-                void removePartialFile().finally(() => reject(error));
-            }
-        };
-
-        request = https.get(url, { maxRedirects: 10 }, (response) => {
-            if (response.statusCode !== 200) {
-                response.resume();
-                fail(new Error(`Download failed (${response.statusCode || "unknown status"}) from ${url}`));
-                return;
-            }
-
-            const totalBytes = parseInt(response.headers["content-length"] || "0", 10);
-            let receivedBytes = 0;
-            let lastUpdate = 0;
-
-            if (typeof onProgress === "function") {
-                response.on("data", (chunk) => {
-                    receivedBytes += chunk.length;
-                    const now = Date.now();
-                    if (now - lastUpdate > 200 || receivedBytes === totalBytes) {
-                        lastUpdate = now;
-                        onProgress({ receivedBytes, totalBytes });
-                    }
-                });
-            }
-
-            file = fs.createWriteStream(destination);
-            response.once("error", fail);
-            file.once("error", fail);
-            file.once("finish", () => {
-                file.close(() => {
-                    if (settled) return;
-                    settled = true;
-                    resolve();
-                });
-            });
-            response.pipe(file);
-        });
-
-        request.setTimeout(120000, () => request.destroy(new Error("Ollama installer download timed out")));
-        request.once("error", fail);
-    });
-}
-
-async function installOllamaSilently() {
-    const isFr = currentLanguage === "fr";
-    openOllamaProgressWindow();
-
-    const formatMb = (bytes) => `${(bytes / (1024 * 1024)).toFixed(0)} Mo`;
+async function installOllamaSilently(signal = null) {
     const handleDownloadProgress = ({ receivedBytes, totalBytes }) => {
-        if (totalBytes > 0) {
-            const percent = Math.round((receivedBytes / totalBytes) * 100);
-            updateOllamaProgressWindow({
-                step: isFr ? "Téléchargement du moteur Ollama en cours..." : "Downloading Ollama engine...",
-                percent,
-                stats: `${formatMb(receivedBytes)} / ${formatMb(totalBytes)} (${percent}%)`,
-                indeterminate: false
-            });
-        } else {
-            updateOllamaProgressWindow({
-                step: isFr ? "Téléchargement du moteur Ollama en cours..." : "Downloading Ollama engine...",
-                stats: formatMb(receivedBytes),
-                indeterminate: true
-            });
-        }
+        reportOllamaSetupProgress("installing", {
+            phase: "download",
+            completed: receivedBytes,
+            total: totalBytes > 0 ? totalBytes : 0,
+            percent: totalBytes > 0 ? Math.min(100, (receivedBytes / totalBytes) * 100) : 0,
+            cancellable: true
+        });
     };
 
     try {
@@ -1431,11 +1280,7 @@ async function installOllamaSilently() {
                     handleDownloadProgress
                 );
 
-                updateOllamaProgressWindow({
-                    step: isFr ? "Extraction et installation des fichiers (environ 30s)..." : "Extracting and installing files...",
-                    stats: "",
-                    indeterminate: true
-                });
+                reportOllamaSetupProgress("installing", { phase: "install", cancellable: false }, { force: true });
 
                 await new Promise((resolve, reject) => {
                     const { createZstdDecompress } = require("node:zlib");
@@ -1486,151 +1331,146 @@ async function installOllamaSilently() {
             }
         }
 
-        // Comportement Windows d'origine avec barre de progression
-        const installerPath = path.join(os.tmpdir(), `OllamaSetup-${process.pid}.exe`);
-        try {
-            await downloadFile(OLLAMA_INSTALLER_URL, installerPath, handleDownloadProgress);
-
-            updateOllamaProgressWindow({
-                step: isFr ? "Installation silencieuse d'Ollama..." : "Installing Ollama...",
-                stats: "",
-                indeterminate: true
-            });
-
-            await new Promise((resolve, reject) => {
-                const child = execFile(
-                    installerPath,
-                    ["/VERYSILENT", "/NORESTART", "/SUPPRESSMSGBOXES"],
-                    { windowsHide: true }
-                );
-                child.once("error", reject);
-                child.once("exit", (code, signal) => {
-                    if (code === 0) resolve();
-                    else reject(new Error(`Installation failed (${code ?? signal ?? "unknown exit"})`));
-                });
-            });
-        } finally {
-            await fsPromises.rm(installerPath, { force: true }).catch(() => {});
-        }
-    } finally {
-        closeOllamaProgressWindow();
-    }
-}
-
-
-
-async function waitForOllamaInstallation(
-    timeoutMs = 120000
-) {
-
-    const start = Date.now();
-
-    while (
-        Date.now() - start <
-        timeoutMs
-    ) {
-
-        if (getOllamaExePath()) {
-            return true;
-        }
-
-        await new Promise(
-            resolve => setTimeout(resolve, 1000)
-        );
-    }
-
-    throw new Error(
-        "Ollama installation timeout"
-    );
-}
-
-async function ensureOllamaInstalled() {
-    if (getOllamaExePath()) {
-        return true;
-    }
-
-    if (ollamaInstallationPromise) {
-        return ollamaInstallationPromise;
-    }
-
-    const installation = (async () => {
-        // Avoid starting an installer if Ollama appeared between concurrent checks.
-        if (getOllamaExePath()) return true;
-
-        const result = await dialog.showMessageBox({
-            type: "question",
-            title: "Ollama",
-            message: "Ollama is required for local AI features.",
-            detail: "Ollama will be automatically downloaded and installed.",
-            buttons: ["Install", "Cancel"],
-            defaultId: 0,
-            cancelId: 1
+        // Windows : téléchargement avec reprise + installation silencieuse (voir ollama-service.js).
+        await ollamaService.installOllamaWindows({
+            tmpDir: os.tmpdir(),
+            transport: https,
+            signal,
+            onProgress: (progress) => {
+                if (progress.phase === "verify" || progress.phase === "install") {
+                    reportOllamaSetupProgress("installing", { phase: progress.phase, cancellable: false }, { force: true });
+                } else {
+                    handleDownloadProgress(progress);
+                }
+            }
         });
-
-        if (result.response !== 0) return false;
-
-        try {
-            await installOllamaSilently();
-            await waitForOllamaInstallation();
-        } catch (cause) {
-            const error = new Error(`Ollama installation failed: ${cause.message}`, { cause });
-            error.code = "OLLAMA_INSTALL_FAILED";
-            throw error;
-        }
-
-        return true;
-    })();
-
-    ollamaInstallationPromise = installation;
-    try {
-        return await installation;
     } finally {
-        if (ollamaInstallationPromise === installation) {
-            ollamaInstallationPromise = null;
+        // Rien à fermer : la progression vit dans le volet Assistant IA.
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Parcours de première utilisation : consentement → Ollama → modèle → chargement.
+// La logique (testée) est dans ollama-service.js ; ici : dialogues, progression, annulation.
+// ---------------------------------------------------------------------------
+// Message utilisateur pour les erreurs du parcours (null = erreur non liée à l'installation).
+function describeOllamaSetupError(err, model) {
+    const detail = err.cause?.message || err.message;
+    switch (err.code) {
+        case "OLLAMA_ABORTED":
+            return tr("ai.cancelled");
+        case "OLLAMA_INSTALL_FAILED":
+            return tr("ai.ollamaInstallError", { error: detail });
+        case "OLLAMA_SIGNATURE_PUBLISHER":
+            return tr("ai.installerSignaturePublisher", { publisher: err.publisher || "?" });
+        case "OLLAMA_SIGNATURE_INVALID":
+            return tr("ai.installerSignatureInvalid", { error: err.status || "?" });
+        case "OLLAMA_SIGNATURE_UNVERIFIABLE":
+            return tr("ai.installerSignatureUnverifiable", { error: err.cause?.message || err.message });
+        case "OLLAMA_PORT_CONFLICT":
+            return tr("ai.ollamaPortConflict", { error: err.message });
+        case "OLLAMA_START_TIMEOUT":
+        case "OLLAMA_SERVE_EXITED":
+        case "OLLAMA_INSTALL_NOT_DETECTED":
+        case "OLLAMA_UNAVAILABLE":
+            return tr("ai.ollamaStartError", { error: err.message });
+        case "OLLAMA_PULL_INTERRUPTED":
+            return tr("ai.downloadNetworkError");
+        case "OLLAMA_PULL_FAILED":
+            if (err.kind === "network") return tr("ai.downloadNetworkError");
+            if (err.kind === "disk") return tr("ai.downloadDiskError");
+            return tr("ai.downloadError", { error: err.message });
+        case "OLLAMA_MODEL_OUT_OF_MEMORY":
+            return tr("ai.modelOutOfMemory", { model, error: err.message });
+        case "OLLAMA_MODEL_LOAD_FAILED":
+        case "OLLAMA_MODEL_LOAD_TIMEOUT":
+        case "OLLAMA_MODEL_NOT_LOADED":
+            return tr("ai.modelLoadError", { model, error: err.message });
+        case "OLLAMA_MODEL_MISSING":
+            return tr("ai.modelMissing", { model });
+        default:
+            return null;
+    }
+}
+
+/**
+ * Prépare l'assistant : serveur Ollama (installation après accord), modèle (téléchargement après accord), chargement.
+ * Le consentement est recueilli DANS le volet Assistant IA (boutons de confirmation) et transmis par `consent` :
+ * aucune boîte de dialogue système, donc rien qui puisse apparaître derrière une autre fenêtre.
+ * Retourne { ok:true } ou { ok:false, reason } (accord absent) ; lève en cas d'échec ou d'annulation.
+ */
+async function runOllamaSetup(modelName = DEFAULT_OLLAMA_MODEL, { numCtx = null, serverOnly = false, consent = {} } = {}) {
+    const isOwner = !ollamaSetupAbort;
+    if (isOwner) ollamaSetupAbort = new AbortController();
+    const controller = ollamaSetupAbort;
+    let installerRan = false;
+
+    const hooks = {
+        signal: controller.signal,
+        numCtx,
+        model: modelName,
+        confirmInstall: async () => consent.install === true,
+        confirmPull: async () => consent.model === true,
+        install: ({ signal }) => {
+            installerRan = true;
+            return installOllamaSilently(signal);
+        },
+        onState: (status) => {
+            lastOllamaSetupStatus = status;
+            publishOllamaStatus(status);
+        }
+    };
+
+    try {
+        if (serverOnly) return await ollamaService.ensureRunning(hooks);
+        return await ollamaService.ensureReady(modelName, hooks);
+    } finally {
+        if (isOwner) {
+            ollamaSetupAbort = null;
+            lastOllamaSetupStatus = null;
+            if (installerRan) {
+                // L'installateur officiel d'Ollama ouvre l'interface d'Ollama au premier plan : on reprend la main.
+                bringHareToFront();
+                setTimeout(bringHareToFront, 2500);
+            }
         }
     }
 }
 
+// Compatibilité : « le serveur répond-il ? » (installation / démarrage proposés si nécessaire).
 async function ensureOllamaRunning() {
-    if (ollamaStartupPromise) {
-        return ollamaStartupPromise;
-    }
+    const result = await runOllamaSetup(DEFAULT_OLLAMA_MODEL, { serverOnly: true });
+    return result.ok === true;
+}
 
-    const startup = (async () => {
-        const installed = await ensureOllamaInstalled();
-        if (!installed) return false;
+// Échec du parcours : message compréhensible dans le volet (bouton « Réessayer »).
+function publishOllamaSetupFailure(err, modelName = DEFAULT_OLLAMA_MODEL) {
+    ollamaLog("parcours d'installation en échec", { message: err.message, code: err.code || null });
+    const message = describeOllamaSetupError(err, modelName) || err.message;
+    publishOllamaStatus({
+        state: "setup-failed", endpoint: OLLAMA_BASE_URL, model: modelName, installed: false, loaded: false,
+        error: { message, code: err.code || null }
+    });
+    return message;
+}
 
-        if (await isOllamaRunning()) {
-            return true;
-        }
-
-        const ollamaPath = getOllamaExePath();
-        if (!ollamaPath) {
-            throw new Error("Ollama executable not found");
-        }
-
-        const child = spawn(ollamaPath, ["serve"], {
-            detached: true,
-            windowsHide: true,
-            stdio: "ignore"
-        });
-
-        await new Promise((resolve, reject) => {
-            child.once("spawn", resolve);
-            child.once("error", reject);
-        });
-
-        child.unref();
-        await waitForOllama(OLLAMA_STARTUP_TIMEOUT_MS);
-        return true;
-    })();
-
-    ollamaStartupPromise = startup;
+// Ouverture du volet / lancement : démarre Ollama s'il est DÉJÀ installé et charge le modèle s'il est déjà téléchargé,
+// sans jamais installer ni télécharger (cela exige un clic de l'utilisateur dans le volet).
+async function prepareOllamaPassively(modelName = DEFAULT_OLLAMA_MODEL) {
+    if (ollamaSetupAbort) return; // un parcours est déjà en cours : on ne l'interrompt pas
+    publishOllamaStatus({ state: "checking", endpoint: OLLAMA_BASE_URL, model: modelName });
     try {
-        return await startup;
-    } finally {
-        if (ollamaStartupPromise === startup) {
-            ollamaStartupPromise = null;
+        await ollamaService.ensureRunning({ model: modelName, onState: publishOllamaStatus });
+    } catch (error) {
+        ollamaLog("démarrage passif impossible", { message: error.message, code: error.code || null });
+    }
+    const status = await inspectOllamaStatus(modelName);
+    if (status.state === "model-installed") {
+        try {
+            await runOllamaSetup(modelName); // charge le modèle : l'assistant est utilisable immédiatement
+            await inspectOllamaStatus(modelName);
+        } catch (error) {
+            if (error.code !== "OLLAMA_ABORTED") publishOllamaSetupFailure(error, modelName);
         }
     }
 }
@@ -1693,18 +1533,7 @@ function setAiSidebarVisible(visible) {
             endpoint: OLLAMA_BASE_URL,
             model: DEFAULT_OLLAMA_MODEL
         });
-        void ensureOllamaRunning()
-            .then(() => inspectOllamaStatus(DEFAULT_OLLAMA_MODEL))
-            .catch((error) => {
-                publishOllamaStatus({
-                    state: "unavailable",
-                    endpoint: OLLAMA_BASE_URL,
-                    model: DEFAULT_OLLAMA_MODEL,
-                    installed: false,
-                    loaded: false,
-                    error: { message: error.message, code: error.code || null }
-                });
-            });
+        void prepareOllamaPassively(DEFAULT_OLLAMA_MODEL);
     }
     return isAiSidebarVisible;
 }
@@ -2293,11 +2122,6 @@ function afficherMenuContextuelPanneau(webContents, x, y, contextParams = {}) {
 }
 
 
-async function isModelInstalled(modelName) {
-    const status = await inspectOllamaStatus(modelName, { publish: false });
-    return status.installed === true;
-}
-
 function ollamaModelNameMatches(candidate, expected) {
     if (typeof candidate !== "string" || typeof expected !== "string") return false;
     const normalize = (name) => name.includes(":") ? name : `${name}:latest`;
@@ -2313,48 +2137,13 @@ function publishOllamaStatus(status) {
 }
 
 async function inspectOllamaStatus(modelName = DEFAULT_OLLAMA_MODEL, { publish = true } = {}) {
-    const checkedAt = new Date().toISOString();
-    try {
-        const [tags, running] = await Promise.all([
-            requestOllama({ route: "/api/tags", timeoutMs: 5000 }),
-            requestOllama({ route: "/api/ps", timeoutMs: 5000 })
-        ]);
-        const installedModels = Array.isArray(tags.models) ? tags.models : [];
-        const loadedModels = Array.isArray(running.models) ? running.models : [];
-        const installed = installedModels.some((entry) =>
-            ollamaModelNameMatches(entry.name || entry.model, modelName)
-        );
-        const loaded = loadedModels.some((entry) =>
-            ollamaModelNameMatches(entry.name || entry.model, modelName)
-        );
-        const state = !installed ? "model-missing" : loaded ? "ready" : "model-installed";
-        const status = {
-            state,
-            endpoint: OLLAMA_BASE_URL,
-            model: modelName,
-            installed,
-            loaded,
-            models: installedModels.map((entry) => entry.name || entry.model).filter(Boolean),
-            loadedModels: loadedModels.map((entry) => entry.name || entry.model).filter(Boolean),
-            checkedAt
-        };
-
-//      console.info("[OLLAMA] État de disponibilité", status);
-
-        return publish ? publishOllamaStatus(status) : status;
-    } catch (error) {
-        const status = {
-            state: "unavailable",
-            endpoint: OLLAMA_BASE_URL,
-            model: modelName,
-            installed: false,
-            loaded: false,
-            error: { message: error.message, code: error.code || null },
-            checkedAt
-        };
-        console.error("[OLLAMA] Échec du contrôle de disponibilité", error, error.stack);
-        return publish ? publishOllamaStatus(status) : status;
+    // États : not-installed | stopped | port-conflict | unavailable | model-missing | model-installed | ready
+    if (ollamaSetupAbort && lastOllamaSetupStatus) {
+        // Un parcours est en cours : on republie sa progression au lieu de l'écraser par un état intermédiaire.
+        return publish ? publishOllamaStatus(lastOllamaSetupStatus) : lastOllamaSetupStatus;
     }
+    const status = await ollamaService.inspectStatus(modelName);
+    return publish ? publishOllamaStatus(status) : status;
 }
 
 ipcMain.handle("ollama-get-status", async (_event, modelName = DEFAULT_OLLAMA_MODEL) => {
@@ -2364,125 +2153,27 @@ ipcMain.handle("ollama-get-status", async (_event, modelName = DEFAULT_OLLAMA_MO
     return inspectOllamaStatus(requestedModel);
 });
 
-async function ensureOllamaModelLoaded(modelName) {
-    let status = await inspectOllamaStatus(modelName);
-    if (status.state === "unavailable") {
-        throw new Error(`Impossible de contacter Ollama sur ${OLLAMA_BASE_URL}. Vérifiez qu’Ollama est démarré et qu’un modèle est installé. ${status.error?.message || ""}`.trim());
-    }
-    if (!status.installed) {
-        const error = new Error(`Le modèle ${modelName} n’est pas installé dans Ollama.`);
-        error.code = "OLLAMA_MODEL_MISSING";
-        throw error;
-    }
-    if (status.loaded) return status;
-
-    publishOllamaStatus({ ...status, state: "loading", model: modelName });
-/*
-    console.info("[OLLAMA] Chargement préalable du modèle avant génération", {
-        model: modelName,
-        url: `${OLLAMA_BASE_URL}/api/generate`,
-        timeoutMs: OLLAMA_MODEL_LOAD_TIMEOUT_MS
-    });
-*/
+// Boutons du volet Assistant IA : lance le parcours. L'accord de l'utilisateur (consent.install / consent.model)
+// est recueilli dans le volet avant l'appel ; sans accord, rien n'est installé ni téléchargé.
+ipcMain.handle("ollama-setup", async (event, options) => {
+    if (!win || win.isDestroyed() || event.sender !== win.webContents) return { ok: false, reason: "forbidden" };
+    const consent = {
+        install: !!(options && options.consent && options.consent.install === true),
+        model: !!(options && options.consent && options.consent.model === true)
+    };
     try {
-        await requestOllama({
-            method: "POST",
-            route: "/api/generate",
-            payload: { model: modelName, prompt: "", stream: false, keep_alive: "5m" },
-            timeoutMs: OLLAMA_MODEL_LOAD_TIMEOUT_MS
-        });
-    } catch (error) {
-        // Réactualise l'état même si le chargement échoue ou est annulé, pour éviter
-        // de laisser l'interface bloquée sur « chargement ».
-        await inspectOllamaStatus(modelName);
-        throw error;
+        const result = await runOllamaSetup(DEFAULT_OLLAMA_MODEL, { consent });
+        await inspectOllamaStatus(DEFAULT_OLLAMA_MODEL);
+        return result;
+    } catch (err) {
+        if (err.code === "OLLAMA_ABORTED") {
+            await inspectOllamaStatus(DEFAULT_OLLAMA_MODEL);
+            return { ok: false, reason: "cancelled", message: tr("ai.cancelled") };
+        }
+        const message = publishOllamaSetupFailure(err, DEFAULT_OLLAMA_MODEL);
+        return { ok: false, reason: "failed", message };
     }
-
-    status = await inspectOllamaStatus(modelName);
-    if (!status.loaded) {
-        const error = new Error(`Ollama a répondu, mais le modèle ${modelName} n’apparaît pas comme chargé dans /api/ps.`);
-        error.code = "OLLAMA_MODEL_NOT_LOADED";
-        throw error;
-    }
-    return status;
-}
-
-async function pullOllamaModel(modelName) {
-    const isFr = currentLanguage === "fr";
-    openOllamaProgressWindow();
-
-    updateOllamaProgressWindow({
-        step: isFr
-            ? `Téléchargement du modèle IA (${modelName})...`
-            : `Downloading AI model (${modelName})...`,
-        stats: isFr ? "Connexion au registre Ollama..." : "Connecting to Ollama registry...",
-        indeterminate: true
-    });
-
-    try {
-        return await new Promise((resolve, reject) => {
-            const ollamaPath = getOllamaExePath();
-            if (!ollamaPath) {
-                reject(new Error("Ollama non installé"));
-                return;
-            }
-
-            const pullProcess = spawn(ollamaPath, ["pull", modelName], {
-                windowsHide: true
-            });
-
-            // Nettoie les codes couleurs/curseur ANSI émis par la CLI d'Ollama
-            const stripAnsi = (str) => str.replace(/\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g, "");
-
-            const parseOutput = (rawData) => {
-                const clean = stripAnsi(rawData.toString());
-                const lines = clean.split(/[\r\n]+/).filter((l) => l.trim());
-                const lastLine = lines[lines.length - 1] || "";
-
-                // Recherche un pourcentage (ex: "pulling 6a0746a1ec1a:  45% ▕████...▏ 445 MB/986 MB")
-                const percentMatch = lastLine.match(/(\d{1,3})%/);
-                const sizeMatch = lastLine.match(/(\d+(?:\.\d+)?\s*[KMGT]?B\s*\/\s*\d+(?:\.\d+)?\s*[KMGT]?B)/i);
-
-                if (percentMatch) {
-                    const percent = Math.min(100, Math.max(0, parseInt(percentMatch[1], 10)));
-                    updateOllamaProgressWindow({
-                        step: isFr
-                            ? `Téléchargement du modèle IA (${modelName})...`
-                            : `Downloading AI model (${modelName})...`,
-                        percent,
-                        stats: sizeMatch ? `${sizeMatch[1]} (${percent}%)` : `${percent}%`,
-                        indeterminate: false
-                    });
-                } else if (/verifying|writing manifest/i.test(lastLine)) {
-                    updateOllamaProgressWindow({
-                        step: isFr
-                            ? `Vérification et finalisation de ${modelName}...`
-                            : `Verifying and finalizing ${modelName}...`,
-                        stats: "",
-                        indeterminate: true
-                    });
-                }
-            };
-
-            pullProcess.stdout.on("data", parseOutput);
-            pullProcess.stderr.on("data", parseOutput);
-
-            pullProcess.on("error", (err) => {
-                reject(err);
-            });
-
-            pullProcess.on("close", (code) => {
-                if (code === 0) {
-                    resolve();
-                } else {
-                    reject(new Error(`Échec téléchargement (${code})`));
-                }
-            });
-        });
-    } finally {
-        closeOllamaProgressWindow();
-    }
-}
+});
 
 function applyThemeToView(view) {
 
@@ -7575,6 +7266,8 @@ async function createWindow() {
     loadAutoSleepPreference();  
     loadFloatingNavigationPreference();
     loadAiSidebarPreference();
+    // Volet IA restauré ouvert : démarre Ollama s'il est déjà installé (aucun dialogue, aucune installation implicite).
+    if (isAiSidebarVisible) void prepareOllamaPassively(DEFAULT_OLLAMA_MODEL);
     loadDownloadsList();
     isDarkModeForced = await getThemePreference();
     nativeTheme.themeSource = isDarkModeForced ? "dark" : "light";
@@ -9211,6 +8904,11 @@ ipcMain.handle("nanobrowser-ask-ollama", async (event, {
         return tr("ollama.selectTile");
     }
 
+    // Le nom du modèle est passé à Ollama : on n'accepte qu'un nom d'image valide.
+    if (typeof model !== "string" || !/^[A-Za-z0-9][\w.\-:\/]{0,127}$/.test(model)) {
+        model = DEFAULT_OLLAMA_MODEL;
+    }
+
 /*
     console.info("[OLLAMA][IPC] Demande reçue", {
         senderId: event.sender.id,
@@ -9231,62 +8929,20 @@ ipcMain.handle("nanobrowser-ask-ollama", async (event, {
 
     try {
 
-        if (!(await ensureOllamaRunning())) {
-            return tr("ollama.notInstalled");
+        // Pré-conditions peu coûteuses AVANT toute installation / téléchargement (évite des minutes d'attente pour rien).
+        compareVisiblePanels = compareVisiblePanels || isMultiTilePrompt(prompt);
+        if (!compareVisiblePanels && !activePanel) {
+            console.warn("[OLLAMA] Aucune tuile active");
+            return "SELECT_PANEL_REQUIRED";
         }
 
-        const modelInstalled =
-    await isModelInstalled(model);
-
-if (!modelInstalled) {
-
-    const result =
-        await dialog.showMessageBox({
-            type: "question",
-            title: tr("dialog.downloadModel.title"),
-            message: tr("dialog.downloadModel.message", { model }),
-            detail: tr("dialog.downloadModel.detail"),
-            buttons: [
-                tr("dialog.download"),
-                tr("dialog.cancel")
-            ],
-            defaultId: 0,
-            cancelId: 1
-        });
-
-    if (result.response !== 0) {
-        return tr("ollama.cancelled");
-    }
-
-    try {
-
-        if (
-            win &&
-            !win.isDestroyed()
-        ) {
-
-            win.webContents.send(
-                "ai-loading-state",
-                true
-            );
+        // Parcours complet : serveur → modèle présent → modèle chargé (accords, progression et annulation inclus).
+        const setup = await runOllamaSetup(model, { numCtx: fullMode ? 16384 : null });
+        if (!setup.ok) {
+            // Installer Ollama / télécharger le modèle exige un clic dans le volet (jamais de boîte de dialogue cachée).
+            await inspectOllamaStatus(model);
+            return setup.reason === "pull-declined" ? tr("ai.setupModelRequired") : tr("ai.setupInstallRequired");
         }
-
-        await pullOllamaModel(model);
-
-    } catch (err) {
-
-        console.error(
-            "[OLLAMA] Erreur téléchargement :",
-            err
-        );
-
-        return tr("ai.downloadError", { error: err.message });
-    }
-}
-
-        // /api/tags prouve l'installation; /api/ps confirme le chargement effectif.
-        // Si le modèle est froid, on le charge avant d'envoyer le contexte et la question.
-        await ensureOllamaModelLoaded(model);
 
 
 
@@ -9489,6 +9145,10 @@ if (!modelInstalled) {
     } catch (err) {
 
         console.error("[IA RAG] Erreur générale :", err, err.stack);
+        ollamaLog("erreur de requête IA", { message: err.message, code: err.code || null });
+
+        const setupMessage = describeOllamaSetupError(err, model);
+        if (setupMessage) return setupMessage;
 
         if (err.code === "OLLAMA_INSTALL_FAILED") {
             return tr("ai.ollamaInstallError", {
@@ -9606,6 +9266,7 @@ ipcMain.handle("save-theme-preference", async (event, isDark) => { // 🌟 Déj�
 // ✨ Dans main.js, assurez-vous d'avoir ce bloc exact :
 // ✨ Dans main.js, l'interrupteur réseau blindé :
 ipcMain.on("cancel-ollama-request", () => {
+    if (ollamaSetupAbort) ollamaSetupAbort.abort(); // installation / téléchargement du modèle en cours
     if (currentOllamaRequest) {
         // 1. On détruit la connexion réseau de force
         currentOllamaRequest.destroy(new Error("Annulé par l'utilisateur"));
