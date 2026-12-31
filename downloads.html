@@ -111,6 +111,7 @@ window.downloadsApi.onRender(({ list, isDarkMode }) => {
         if (entry.state === "progressing") {
             actions.appendChild(makeButton("Annuler", () => window.downloadsApi.cancel(entry.id)));
         } else {
+            if (entry.path && entry.state === "completed") actions.appendChild(makeButton(window.HareI18n.t("downloads.openFile", document.documentElement.lang || "en"), () => window.downloadsApi.openFile(entry.id)));
             if (entry.path) actions.appendChild(makeButton("Ouvrir le dossier", () => window.downloadsApi.openFolder(entry.id)));
             actions.appendChild(makeButton("✕", () => window.downloadsApi.remove(entry.id)));
         }

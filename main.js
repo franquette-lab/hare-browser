@@ -574,7 +574,7 @@ function getContextLinkHost(linkUrl) {
 
 function openContextLinkInPanel(panelId, linkUrl) {
     const panel = findPanelNode(rootNode, panelId);
-    if (!panel || !linkUrl) return;
+    if (!panel || !(security.isWebUrl(linkUrl) || security.isAppFileUrl(linkUrl, __dirname))) return;
     setActivePanelId(panel.id);
 
     if (panel.isSleeping) {
@@ -590,7 +590,7 @@ function openContextLinkInPanel(panelId, linkUrl) {
 }
 
 function openContextLinkInNewWindow(linkUrl, sourcePanelId) {
-    if (!linkUrl) return null;
+    if (!security.isWebUrl(linkUrl)) return null;
 
     const linkWindow = new BrowserWindow({
         width: 1100,
@@ -734,6 +734,75 @@ if (typeof safeStorage.setUseAlternativeEncryption === 'function') {
 }
 
 const APP_TITLE = "Hare Browser";
+const security = require("./security.js");
+
+app.on('web-contents-created', (_event, contents) => {
+    // Aucune pop-up Electron ; seuls http, https et mailto partent vers le système.
+    contents.setWindowOpenHandler(({ url }) => {
+        if (security.isExternalAllowed(url)) shell.openExternal(url).catch(err => console.error(err));
+        return { action: 'deny' };
+    });
+    contents.on('will-redirect', (navigationEvent, navigationUrl) => {
+        if (navigationUrl.startsWith('file:') && !security.isAppFileUrl(navigationUrl, __dirname)) {
+            navigationEvent.preventDefault();
+        }
+    });
+});
+
+// Permissions : refus par défaut, consentement par site, mémorisé par session jusqu'à la fermeture.
+const securedSessions = new WeakMap();
+
+function permissionOrigin(url) {
+    try { return security.isWebUrl(url) ? new URL(url).origin : ''; } catch { return ''; }
+}
+
+function securePermissions(targetSession) {
+    if (securedSessions.has(targetSession)) return;
+    const granted = new Set();
+    securedSessions.set(targetSession, granted);
+    const keys = (origin, permission, types) => permission === 'media'
+        ? (types && types.length ? types : ['unknown']).map((t) => `${origin}|media:${t}`)
+        : [`${origin}|${permission}`];
+
+    targetSession.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) => {
+        const policy = security.permissionPolicy(permission);
+        if (policy !== 'prompt') return policy === 'allow';
+        return keys(permissionOrigin(requestingOrigin), permission, [details?.mediaType])
+            .every((key) => granted.has(key));
+    });
+
+    targetSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+        const policy = security.permissionPolicy(permission);
+        if (policy !== 'prompt') return callback(policy === 'allow');
+        const origin = permissionOrigin(details?.requestingUrl || contents?.getURL());
+        if (!origin) return callback(false);
+        const wanted = keys(origin, permission, details?.mediaTypes);
+        if (wanted.every((key) => granted.has(key))) return callback(true);
+        const fr = currentLanguage === 'fr';
+        const names = {
+            media: fr ? 'la caméra et/ou le microphone' : 'the camera and/or microphone',
+            geolocation: fr ? 'votre position' : 'your location',
+            notifications: fr ? 'les notifications' : 'notifications',
+            'clipboard-read': fr ? 'le contenu du presse-papiers' : 'clipboard contents'
+        };
+        const what = permission === 'media' && details?.mediaTypes?.length === 1
+            ? (details.mediaTypes[0] === 'video' ? (fr ? 'la caméra' : 'the camera') : (fr ? 'le microphone' : 'the microphone'))
+            : names[permission];
+        dialog.showMessageBox({
+            type: 'question',
+            buttons: fr ? ['Refuser', 'Autoriser'] : ['Deny', 'Allow'],
+            defaultId: 0,
+            cancelId: 0,
+            message: fr ? `${origin} demande l’accès à ${what}.` : `${origin} wants to access ${what}.`
+        }).then(({ response }) => {
+            if (response === 1) wanted.forEach((key) => granted.add(key));
+            callback(response === 1);
+        }).catch(() => callback(false));
+    });
+}
+
+app.on('session-created', securePermissions);
+app.whenReady().then(() => securePermissions(session.defaultSession));
 const SEARCH_ENGINE_HOST = "129.151.254.175";
 
 // === CONFIGURATION DU BLOQUEUR DE PUBLICITÉS (ADBLOCKER) ===
@@ -780,6 +849,56 @@ function getPathToFileURL(filePath) {
 
 function getHomePageUrl() {
     return getPathToFileURL(path.join(__dirname, "home.html")).href;
+}
+
+function fetchSearxngVersion() {
+    const http = getNodeModule("http");
+    return new Promise((resolve) => {
+        let settled = false;
+        let responseBody = "";
+        let responseBytes = 0;
+        const finish = (version = null) => {
+            if (settled) return;
+            settled = true;
+            resolve(version);
+        };
+
+        const request = http.get({
+            hostname: SEARCH_ENGINE_HOST,
+            port: 8080,
+            path: "/config",
+            headers: { Accept: "application/json" }
+        }, (response) => {
+            if (response.statusCode !== 200) {
+                response.resume();
+                finish();
+                return;
+            }
+
+            response.setEncoding("utf8");
+            response.on("data", (chunk) => {
+                responseBytes += Buffer.byteLength(chunk, "utf8");
+                if (responseBytes > 1024 * 1024) {
+                    request.destroy();
+                    finish();
+                    return;
+                }
+                responseBody += chunk;
+            });
+            response.on("end", () => {
+                try {
+                    const version = JSON.parse(responseBody)?.version;
+                    finish(typeof version === "string" && /^[\w][\w.+-]{0,99}$/.test(version) ? version : null);
+                } catch {
+                    finish();
+                }
+            });
+            response.on("error", () => finish());
+        });
+
+        request.setTimeout(8000, () => request.destroy(new Error("Délai dépassé")));
+        request.on("error", () => finish());
+    });
 }
 
 const appDataPath = app.getPath('userData');
@@ -3581,6 +3700,28 @@ function isFromDownloadsWindow(event) {
     return downloadsWindow && !downloadsWindow.isDestroyed() && event.sender === downloadsWindow.webContents;
 }
 
+ipcMain.on('downloads-open-file', async (event, id) => {
+    if (!isFromDownloadsWindow(event)) return;
+    const entry = findDownloadEntry(id);
+    if (!entry || entry.state !== 'completed' || !entry.path) return;
+    if (security.isDangerousFile(entry.path)) {
+        const fr = currentLanguage === 'fr';
+        const { response } = await dialog.showMessageBox(downloadsWindow, {
+            type: 'warning',
+            buttons: [tr('dialog.cancel'), tr('dialog.runFile')],
+            defaultId: 0,
+            cancelId: 0,
+            title: tr('dialog.security'),
+            message: path.basename(entry.path),
+            detail: fr ? 'Ce fichier peut exécuter du code sur votre ordinateur. L’ouvrir ?'
+                : 'This file can run code on your computer. Open it?'
+        });
+        if (response !== 1) return;
+    }
+    const error = await shell.openPath(entry.path);
+    if (error) console.error(error);
+});
+
 ipcMain.on('downloads-open-folder', (event, id) => {
     if (!isFromDownloadsWindow(event)) return;
     const entry = findDownloadEntry(id);
@@ -3688,34 +3829,6 @@ function registerDownloadHandler(session) {
                 win.webContents.send('download-done', { panelId });
             }
 
-            if (state === 'completed') {
-                const finalPath = item.getSavePath();
-                const ext = path.extname(filename).toLowerCase();
-                const dangerousExtensions = ['.exe', '.msi', '.bat', '.cmd', '.vbs', '.sh', '.scr'];
-
-                // AJOUT SÉCURITÉ : On vérifie que la fenêtre existe toujours avant d'ouvrir la boîte de dialogue
-                if (win && !win.isDestroyed()) {
-                    if (dangerousExtensions.includes(ext)) {
-                        dialog.showMessageBox(win, {
-                            type: 'warning',
-                            buttons: [tr('dialog.runFile'), tr('dialog.cancel')],
-                            defaultId: 1,
-                            cancelId: 1,
-                            title: tr('dialog.security'),
-                            message: tr("dialog.downloadComplete", { filename }),
-                            detail: currentLanguage === 'fr'
-                                ? "Ce type de fichier peut contenir des virus. Voulez-vous l'exécuter ?"
-                                : "This file type may contain viruses. Do you want to run it?"
-                        }).then((response) => {
-                            if (response.response === 0) {
-                                shell.openPath(finalPath).catch((e) => console.error(e));
-                            }
-                        });
-                    } else {
-                        shell.openPath(finalPath).catch((e) => console.error(e));
-                    }
-                }
-            }
         });
     });
 }
@@ -5863,9 +5976,12 @@ ipcMain.handle('refresh-current', (event) => {
 });
 
 ipcMain.on('navigate-current', (event, inputUrl) => {
-    // Réutilise votre fonction existante de traitement d'URL
-    const targetUrl = buildNavigationTarget(inputUrl); 
-    event.sender.loadURL(targetUrl);
+    if (typeof inputUrl !== 'string') return;
+    const targetUrl = buildNavigationTarget(inputUrl);
+    // Une page web ne peut demander que du web : ni file:, ni data:.
+    const fromApp = security.isAppFileUrl(event.senderFrame?.url, __dirname);
+    if (!fromApp && !security.isWebUrl(targetUrl) && targetUrl !== getHomePageUrl()) return;
+    event.sender.loadURL(targetUrl).catch(() => {});
 });
 
 
@@ -6550,6 +6666,7 @@ ipcMain.on('clear-all-history', async () => { // 🌟 Ajout de async
 });
 // Écouteur pour charger le site quand on clique sur un lien de l'historique
 ipcMain.on("history-click", (event, url) => {
+    if (!security.isWebUrl(url) && !security.isAppFileUrl(url, __dirname)) return;
     if (activePanel) {
         const panel = findPanelNode(rootNode, activePanel);
         if (panel && panel.view) {
@@ -6649,18 +6766,6 @@ ipcMain.on("duplicate-panel", (panelId, urlToClone, isPrivate) => {
     const newView = createSandboxedBrowserView(viewOptions);
     win.addBrowserView(newView);
 
-    // Duplication des restrictions de permissions si la tuile d'origine est privée
-    if (isPrivate) {
-        const privateSession = newView.webContents.session;
-        const deniedPermissions = ['geolocation', 'geolocation-approximate', 'media', 'notifications', 'midiSysex', 'sensors'];
-        privateSession.setPermissionRequestHandler((webContents, permission, callback) => {
-            if (deniedPermissions.includes(permission)) return callback(false);
-            callback(true);
-        });
-        privateSession.setPermissionCheckHandler((_webContents, permission) => {
-            return !deniedPermissions.includes(permission);
-        });
-    }
 
     // Chargement de l'URL clonée
     newView.webContents.loadURL(urlToClone || getHomePageUrl());
@@ -6841,28 +6946,6 @@ ipcMain.on("split-panel", (event, panelId, direction, isPrivate = false, contain
     const newView = createSandboxedBrowserView(viewOptions);
     win.addBrowserView(newView);
 
-    if (isPrivate) {
-        const privateSession = newView.webContents.session;
-        const deniedPermissions = [
-            'geolocation',
-            'geolocation-approximate',
-            'media',
-            'notifications',
-            'midiSysex',
-            'sensors'
-        ];
-
-        privateSession.setPermissionRequestHandler((webContents, permission, callback) => {
-            if (deniedPermissions.includes(permission)) {
-                console.log(`[SÉCURITÉ] Permission '${permission}' refusée en navigation privée.`);
-                return callback(false);
-            }
-            callback(true);
-        });
-        privateSession.setPermissionCheckHandler((_webContents, permission) => {
-            return !deniedPermissions.includes(permission);
-        });
-    }
 
     // --- CORRECTION DU THÈME INCOGNITO ---
     // Au lieu de lire une variable globale, on demande directement à Electron son état réel
@@ -7447,10 +7530,10 @@ async function createWindow() {
 
                         if (filePaths && filePaths.length > 0) {
                             try {
+                                if ((await fsPromises.stat(filePaths[0])).size > security.LAYOUT_LIMITS.bytes) throw new Error('Fichier trop volumineux');
                                 const data = await fsPromises.readFile(filePaths[0], 'utf-8');
-                                const snapshot = JSON.parse(data);
-
-                                if (!snapshot || !snapshot.type) return;
+                                // Lève une erreur avant toute destruction de vue.
+                                const snapshot = security.validateLayout(JSON.parse(data), __dirname);
 
                                 saveState(); // Permet d'annuler l'import avec Ctrl+Z au besoin
 
@@ -7954,30 +8037,6 @@ async function createWindow() {
         resizeViews();
     });
 
-    // À mettre à la fin de la fonction createWindow() dans main.js
-    app.on('web-contents-created', (event, contents) => {
-        
-        // 🔒 SÉCURITÉ A : Bloquer l'ouverture de nouvelles fenêtres non contrôlées
-        contents.setWindowOpenHandler(({ url }) => {
-//          console.log(`[SÉCURITÉ GLOBALE] Ouverture de fenêtre bloquée pour l'URL : ${url}`);
-            
-            // Au lieu d'ouvrir une pop-up Electron instable, on force l'ouverture
-            // sécurisée dans le navigateur par défaut du système d'exploitation de l'utilisateur.
-            const { shell } = require('electron');
-            shell.openExternal(url).catch(err => console.error(err));
-            
-            return { action: 'deny' }; // Refuse la création de la fenêtre interne Electron
-        });
-
-        // 🔒 SÉCURITÉ B : Bloquer les changements de navigation non sollicités sur le cadre parent
-        contents.on('will-redirect', (navigationEvent, navigationUrl) => {
-            // Optionnel : Vous pouvez analyser l'URL ici pour bloquer les redirections vers des protocoles dangereux
-            if (navigationUrl.startsWith('file:') && !navigationUrl.includes(__dirname)) {
-                navigationEvent.preventDefault(); // Interdit l'accès aux fichiers locaux de l'OS depuis le web
-                console.warn(`[SÉCURITÉ GLOBALE] Tentative d'accès illégal aux fichiers locaux bloquée : ${navigationUrl}`);
-            }
-        });
-    });
 
 
 /*    
@@ -8673,11 +8732,10 @@ ipcMain.handle('load-config-from-file', async () => {
 
     if (filePaths && filePaths.length > 0) {
         try {
+            if ((await fsPromises.stat(filePaths[0])).size > security.LAYOUT_LIMITS.bytes) throw new Error('Fichier trop volumineux');
             const data = await fsPromises.readFile(filePaths[0], 'utf-8');
-            const snapshot = JSON.parse(data);
-
-            // Validation minimale de la structure du fichier pour éviter les crashs
-            if (!snapshot || (!snapshot.type)) return false;
+            // Lève une erreur avant toute destruction de vue.
+            const snapshot = security.validateLayout(JSON.parse(data), __dirname);
 
             saveState(); // Permet d'annuler (Ctrl+Z) si le chargement ne plaît pas
 
@@ -9225,6 +9283,12 @@ ipcMain.handle("get-theme-preference", () => {
 });
 
 ipcMain.handle("get-language", () => currentLanguage);
+
+ipcMain.handle("get-searxng-version", (event) => {
+    const senderUrl = event.senderFrame?.url || event.sender.getURL();
+    if (!security.isAppFileUrl(senderUrl, __dirname)) return null;
+    return fetchSearxngVersion();
+});
 
 ipcMain.handle("get-tile-tooltip-translations", (event) => {
     if (!findPanelByWebContents(event.sender)) return {};

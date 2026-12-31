@@ -55,11 +55,11 @@ test("NSIS : le fichier d'extensions et l'outil d'audit ne sont pas embarqués d
     assert.ok(excluded.includes("!tests/**/*"));
 });
 
-test("la version reste 1.0.4 (package.json et package-lock.json)", () => {
+test("la version reste 1.0.5 (package.json et package-lock.json)", () => {
     const lock = JSON.parse(fs.readFileSync(path.join(ROOT, "package-lock.json"), "utf8"));
-    assert.equal(pkg.version, "1.0.4");
-    assert.equal(lock.version, "1.0.4");
-    assert.equal(lock.packages[""].version, "1.0.4");
+    assert.equal(pkg.version, "1.0.5");
+    assert.equal(lock.version, "1.0.5");
+    assert.equal(lock.packages[""].version, "1.0.5");
 });
 
 test("audit : repère l'ancienne page « Local AI Assistant (Ollama) » et la case « Enable local AI features »", () => {

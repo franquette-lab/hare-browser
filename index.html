@@ -4245,7 +4245,7 @@ if (summaryBtn) {
                 if (container && response) {
                     // Si la réponse n'est pas une notification d'erreur ou d'annulation
                     if (!response.includes("Annulé par l'utilisateur")) {
-                        container.innerHTML = `<div class="ai-message">${response}</div>`;
+                        container.innerHTML = `<div class="ai-message">${renderAiMarkdown(response)}</div>`;
                     }
                 }
             } catch (err) {
@@ -4328,11 +4328,13 @@ async function refreshPasswordList() {
         div.style = "display:flex; justify-content:space-between; align-items:center; background:var(--bg-main); padding:6px; border-radius:4px; border:1px solid var(--border-color);";
         div.innerHTML = `
             <div style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; padding-right:6px;">
-                <strong style="color:#2563eb;">${item.url}</strong><br>
-                <span style="color:#6b7280;">${item.username}</span> • <span style="font-family:monospace;">••••••</span>
+                <strong style="color:#2563eb;"></strong><br>
+                <span style="color:#6b7280;"></span> • <span style="font-family:monospace;">••••••</span>
             </div>
             <button class="pwd-del-btn" data-index="${index}" style="background:#ef4444; color:white; border:none; padding:2px 6px; border-radius:4px; cursor:pointer;">×</button>
         `;
+        div.querySelector("strong").textContent = item.url;
+        div.querySelector("strong ~ span").textContent = item.username;
         
         div.querySelector(".pwd-del-btn").addEventListener("click", async (e) => {
             const idx = e.target.getAttribute("data-index");
@@ -4509,7 +4511,7 @@ async function envoyerRequeteIA(questionUser, isSummary = false, isQuestion = fa
             console.error("Erreur IHM Assistant :", error);
             aiResponseTranslation = { key: "ai.bridgeError", error: error.message };
             if (aiResponseContainer) {
-                aiResponseContainer.innerHTML = `<span style="color: #f87171; font-size: 12px;">${translateUi("ai.bridgeError", { error: error.message })}</span>`;
+                aiResponseContainer.innerHTML = `<span style="color: #f87171; font-size: 12px;">${translateUi("ai.bridgeError", { error: String(error.message).replace(/[&<>]/g, (c) => `&#${c.charCodeAt(0)};`) })}</span>`;
             }
         } finally {
             if (loadingBtn) {

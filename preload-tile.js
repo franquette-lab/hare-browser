@@ -173,6 +173,7 @@ contextBridge.exposeInMainWorld('tileNavigation', {
     goForward: () => ipcRenderer.invoke('go-forward-current'),
     openHomePage: () => ipcRenderer.invoke("open-home-page"),
     reload: () => ipcRenderer.invoke('refresh-current'),
+    getSearxngVersion: () => ipcRenderer.invoke('get-searxng-version'),
     loadUrl: (url) => ipcRenderer.send('navigate-current', url),
     getNavigationState: () => ipcRenderer.invoke('get-tile-navigation-state'),
     onNavigationState: (callback) => {
