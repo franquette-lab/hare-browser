@@ -15,18 +15,6 @@
 
 ---
 
-## 📸 Screenshots
-
-| Multi-Tile Mosaic Workspace | Local AI Assistant (Ollama) |
-| :---: | :---: |
-| ![Multi-Tile Workspace](images/ScreenShot_1_HareBrowser.png) | ![Local AI Assistant](images/ScreenShot_2_HareBrowser.png) |
-
-| Floating Navigation Bar & Themes |
-| :---: |
-| ![Floating Navigation Bar](images/ScreenShot_3_HareBrowser.png) |
-
----
-
 ## 📥 Download & Installation
 
 Get official installers via **[GitHub Releases](https://github.com)**, **[SourceForge](https://sourceforge.net)**, or the **[Snap Store](https://snapcraft.io)**:

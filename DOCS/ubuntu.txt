@@ -1,0 +1,87 @@
+Voici la liste complète et ordonnée des commandes à exécuter de bout en bout.
+
+1. Depuis votre PC Windows (PowerShell) : transférer uniquement les fichiers nécessaires
+
+Placez-vous dans votre projet local, créez une archive légère (sans node_modules, dist, .git, ni ollama-bundle) et envoyez-la sur le serveur Ubuntu :
+powershell
+# 1. Aller dans le dossier du projet
+cd "$HOME\tile-browser"
+
+# 2. Compresser uniquement le code source nécessaire (quelques Mo)
+tar --exclude="node_modules" --exclude="dist" --exclude=".git" --exclude="ollama-bundle" --exclude="OLD" --exclude="videos" -czf ..\tile-browser.tar.gz .
+
+# 3. Transférer l'archive vers le serveur Ubuntu
+scp -i "$HOME\.ssh\oracle_searxng" ..\tile-browser.tar.gz ubuntu@129.151.254.175:~/
+
+# 4. Supprimer l'archive temporaire sur Windows
+rm ..\tile-browser.tar.gz
+Utilisez le code avec précaution.
+
+2. Se connecter au serveur Ubuntu et compiler l'exécutable Linux
+
+powershell
+# Connexion SSH au serveur Oracle
+ssh -i "$HOME\.ssh\oracle_searxng" ubuntu@129.151.254.175
+Utilisez le code avec précaution.
+
+Une fois connecté sur Ubuntu :
+bash
+
+# 1. Décompresser les nouveaux fichiers dans ~/tile-browser et supprimer l'archive
+
+mkdir -p ~/tile-browser
+
+tar -xzf ~/tile-browser.tar.gz -C ~/tile-browser
+
+rm ~/tile-browser.tar.gz
+
+cd ~/tile-browser
+
+# 2. Installer les dépendances (uniquement si package.json a changé)
+npm install
+
+# 3. Nettoyer l'ancien build et compiler l'AppImage + le .deb
+
+rm -rf dist
+npm run dist:linux
+
+# 4. Quitter le serveur SSH pour revenir sur Windows
+
+exit
+
+
+3. Depuis votre PC Windows (PowerShell) : rapatrier l'exécutable Linux
+
+Téléchargez les binaires compilés directement dans votre dossier Téléchargements Windows (qui est partagé avec VirtualBox) :
+powershell
+# Télécharger l'AppImage et le .deb dans C:\Users\Utilisateur\Downloads
+
+scp -i "$HOME\.ssh\oracle_searxng" ubuntu@129.151.254.175:~/tile-browser/dist/Hare-Browser-1.0.3-* "$HOME\Downloads"
+
+(Astuce : si vous recompilez plusieurs fois avec le même numéro de version, supprimez l'ancien fichier dans Downloads avant de lancer scp, ou renommez-le pour éviter le verrou Text file busy de VirtualBox).
+
+4. Sur votre machine virtuelle Fedora : installer et exécuter l'application
+
+Dans le terminal de votre VM Fedora :
+bash
+# 1. S'assurer que FUSE 2 est installé (nécessaire une seule fois pour les AppImages sur Fedora)
+
+sudo dnf install -y fuse fuse-libs
+
+# 2. Arrêter une éventuelle ancienne instance encore ouverte
+
+pkill -f Hare-Browser
+
+# 3. Copier la nouvelle AppImage depuis le dossier partagé VirtualBox vers Fedora
+
+sudo cp /media/sf_Downloads/Hare-Browser-1.0.3-x86_64.AppImage ~/Downloads/
+
+sudo chown $USER:$USER ~/Downloads/Hare-Browser-1.0.3-x86_64.AppImage
+
+# 4. Rendre le fichier exécutable et lancer Hare Browser
+
+chmod +x ~/Downloads/Hare-Browser-1.0.3-x86_64.AppImage
+
+~/Downloads/Hare-Browser-1.0.3-x86_64.AppImage
+
+(Optionnel — pour l'installer proprement dans le menu Applications de Fedora plutôt que de le lancer depuis Downloads : déplacez l'AppImage dans ~/.local/bin/hare-browser après chmod +x).

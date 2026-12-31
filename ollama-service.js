@@ -121,12 +121,17 @@ function downloadAttempt({ url, part, metaPath, transport, onProgress, signal, f
             settled = true;
             clearTimeout(idleTimer);
             if (signal) signal.removeEventListener("abort", onAbort);
-            if (error) {
-                try { req && req.destroy(); } catch { /* ignore */ }
-                try { file && file.destroy(); } catch { /* ignore */ }
-                reject(error);
+            if (!error) return resolve();
+            try { req && req.destroy(); } catch { /* ignore */ }
+            if (file && !file.closed) {
+                // On attend la fermeture RÉELLE du fichier avant de rejeter (donc avant tout nettoyage) :
+                // sinon une ouverture encore en cours (disque lent, antivirus) recrée le .part après sa suppression.
+                const fallback = setTimeout(() => reject(error), 5000);
+                if (fallback.unref) fallback.unref();
+                file.once("close", () => { clearTimeout(fallback); reject(error); });
+                try { file.destroy(); } catch { clearTimeout(fallback); reject(error); }
             } else {
-                resolve();
+                reject(error);
             }
         };
         const armIdle = () => {

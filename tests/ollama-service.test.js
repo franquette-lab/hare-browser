@@ -357,6 +357,27 @@ test("SIGNATURE_SCRIPT : chemin par variable d'environnement, aucune interpolati
     assert.equal(EXPECTED_PUBLISHER, "Ollama Inc.");
 });
 
+test("installeur : annulation alors que l'ouverture du fichier est encore en cours → aucun .part recréé (disque lent / antivirus)", async () => {
+    // Ouverture de fichier volontairement lente : reproduit à coup sûr la course annulation / création du .part.
+    const slowOpenFs = {
+        ...fs,
+        createWriteStream: (p, o) => fs.createWriteStream(p, {
+            ...o,
+            fs: { open: (pa, fl, mo, cb) => setTimeout(() => fs.open(pa, fl, mo, cb), 60), close: fs.close, write: fs.write, writev: fs.writev }
+        })
+    };
+    const srv = createFileServer(payload, "slow"); const port = await srv.listen();
+    const dir = tmp(), dest = path.join(dir, "slow.exe");
+    const ac = new AbortController();
+    await assert.rejects(downloadFile({
+        urls: `http://127.0.0.1:${port}/f`, destination: dest, transport: http, signal: ac.signal, fs: slowOpenFs,
+        onProgress: () => ac.abort()
+    }), (e) => e.code === "OLLAMA_ABORTED");
+    await new Promise((r) => setTimeout(r, 300)); // laisse toute ouverture tardive se terminer
+    await srv.close();
+    assert.deepEqual(fs.readdirSync(dir), [], "aucun fichier résiduel (.part) ne doit subsister");
+});
+
 test("installation Windows : téléchargement → vérification de signature → installeur silencieux, dossier privé nettoyé", async () => {
     const srv = createFileServer(payload, "ok"); const port = await srv.listen();
     const calls = [], phases = [], dir = tmp();

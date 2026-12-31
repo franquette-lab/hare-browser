@@ -10,7 +10,10 @@
     "start": "electron .",
     "test": "node --test --test-force-exit --test-timeout=60000 \"tests/*.test.js\"",
     "test:smoke": "electron smoke-electron.js",
+    "test:smoke:linux": "electron smoke-electron-linux.js",
     "check:installer": "node scripts/check-installer-no-ollama.js",
+    "check:snap": "node scripts/verify-snap.js",
+    "dist:snap": "electron-builder --linux snap",
     "dist": "electron-builder --windows nsis:x64",
     "dist:web": "electron-builder --windows nsis-web:x64",
     "dist:store": "electron-builder --win appx --x64",
@@ -99,6 +102,25 @@
       "runAfterFinish": true,
       "include": "installer/hare-installer.nsh"
     },
+    "snapcraft": {
+      "base": "core24",
+      "core24": {
+        "useLXD": true,
+        "extensions": ["gnome"],
+        "confinement": "strict",
+        "plugs": [
+          "browser-support",
+          "network",
+          "home",
+          "audio-playback",
+          "audio-record",
+          "camera",
+          "cups-control",
+          "password-manager-service"
+        ],
+        "stagePackages": ["default", "fonts-liberation"]
+      }
+    },
     "nsisWeb": {
       "oneClick": false,
       "perMachine": true,
@@ -117,9 +139,12 @@
       "!searxng/**/*",
       "!tests/**/*",
       "!smoke-electron.js",
+      "!smoke-electron-linux.js",
       "!installer/**/*",
       "!scripts/audit-installer-nsh.js",
-      "!scripts/check-installer-no-ollama.js"
+      "!scripts/check-installer-no-ollama.js",
+      "!scripts/verify-snap.js",
+      "!docs/**/*"
     ]
   },
   "desktopName": "com.harebrowser.app",

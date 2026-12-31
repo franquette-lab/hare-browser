@@ -19,23 +19,18 @@ function logStartupFailure(category, details) {
     console.error(line.trimEnd());
 }
 
-const originalModuleLoad = Module._load;
-Module._load = function (request, parent, isMain) {
-    try {
-        return originalModuleLoad.apply(this, arguments);
-    } catch (error) {
-        logStartupFailure("MODULE_LOAD_FAILED", {
-            request,
-            parent: parent?.filename || null,
-            platform: process.platform,
-            arch: process.arch,
-            electron: process.versions.electron || null,
-            message: error?.message || String(error),
-            stack: error?.stack || null
-        });
-        throw error;
-    }
-};
+const { installModuleLoadLogger } = require("./startup-log-filter.js");
+installModuleLoadLogger(Module, (request, parent, error) => {
+    logStartupFailure("MODULE_LOAD_FAILED", {
+        request,
+        parent: parent?.filename || null,
+        platform: process.platform,
+        arch: process.arch,
+        electron: process.versions.electron || null,
+        message: error?.message || String(error),
+        stack: error?.stack || null
+    });
+});
 
 process.on("uncaughtExceptionMonitor", (error, origin) => {
     logStartupFailure("UNCAUGHT_EXCEPTION", {
@@ -1234,8 +1229,8 @@ function bringHareToFront() {
     }
 }
 
-async function downloadFile(url, destination, onProgress = null, signal = null) {
-    await downloadFileResumable({ urls: url, destination, transport: https, onProgress, signal });
+async function downloadFile(url, destination, onProgress = null, signal = null, options = {}) {
+    await downloadFileResumable({ urls: url, destination, transport: https, onProgress, signal, ...options });
 }
 
 async function installOllamaSilently(signal = null) {
@@ -1258,7 +1253,8 @@ async function installOllamaSilently(signal = null) {
 
             const installDir = path.join(os.homedir(), ".local");
             const tempDownloadDir = path.join(app.getPath("userData"), "ollama-tmp");
-            const archivePath = path.join(tempDownloadDir, `ollama-linux-${ollamaArch}-${process.pid}.tar.zst`);
+            // Nom STABLE : un téléchargement interrompu ou annulé peut être repris au prochain essai.
+            const archivePath = path.join(tempDownloadDir, `ollama-linux-${ollamaArch}.tar.zst`);
 
             try {
                 await fsPromises.mkdir(installDir, { recursive: true });
@@ -1277,7 +1273,9 @@ async function installOllamaSilently(signal = null) {
                 await downloadFile(
                     ollamaDownloadUrl.href,
                     archivePath,
-                    handleDownloadProgress
+                    handleDownloadProgress,
+                    signal,                                 // « Annuler » interrompt réellement le téléchargement
+                    { keepPartialOnFailure: true }          // partiel conservé pour la reprise (If-Range, 3 jours maximum)
                 );
 
                 reportOllamaSetupProgress("installing", { phase: "install", cancellable: false }, { force: true });
@@ -1327,7 +1325,10 @@ async function installOllamaSilently(signal = null) {
                 await fsPromises.access(path.join(installDir, "bin", "ollama"), fs.constants.X_OK);
                 return;
             } finally {
-                await fsPromises.rm(tempDownloadDir, { recursive: true, force: true }).catch(() => {});
+                // Seule l'archive COMPLÈTE est supprimée : un téléchargement partiel (.part + .meta) est conservé pour la
+                // reprise. Le dossier n'est retiré que s'il est vide (rmdir échoue sinon, ce qui est voulu).
+                await fsPromises.rm(archivePath, { force: true }).catch(() => {});
+                await fsPromises.rmdir(tempDownloadDir).catch(() => {});
             }
         }
 
