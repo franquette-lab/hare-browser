@@ -3493,12 +3493,29 @@ function saveDownloadsList() {
     void safeWriteJsonAsync(getDownloadsPath(), downloadsList.filter((entry) => !entry.isPrivate && entry.state !== 'progressing'));
 }
 
+function isFileAvailable(filePath) {
+    if (!filePath) return false;
+    try {
+        fs.accessSync(filePath, fs.constants.R_OK);
+        return fs.statSync(filePath).isFile();
+    } catch {
+        return false;
+    }
+}
+
+// Signature des fichiers présents au dernier envoi, pour détecter une suppression.
+let downloadsAvailability = '';
+const downloadsAvailabilitySignature = () => downloadsList
+    .map((entry) => `${entry.id}:${entry.state !== 'progressing' && isFileAvailable(entry.path)}`)
+    .join();
+
 function updateDownloadsWindowContent() {
     if (!downloadsWindow || downloadsWindow.isDestroyed()) return;
     const list = downloadsList.map((entry) => ({
         ...entry,
-        fileExists: entry.state === 'completed' && !!entry.path && fs.existsSync(entry.path)
+        fileExists: entry.state !== 'progressing' && isFileAvailable(entry.path)
     }));
+    downloadsAvailability = downloadsAvailabilitySignature();
     downloadsWindow.setBackgroundColor(isDarkModeForced ? '#1e1e1e' : '#f9fafb');
     downloadsWindow.webContents.send('render-downloads', { list, isDarkMode: isDarkModeForced });
 }
@@ -3646,9 +3663,12 @@ ipcMain.handle('toggle-reader-mode', async (event, panelId) => {
 // ✨ VERSION CORRIGÉE : ENVOI DE L'ÉTAT DU BOUTON TÉLÉCHARGEMENTS À L'IHM
 // =========================================================================
 ipcMain.on('open-downloads-window', () => {
+    // Un téléchargement qui se termine pendant la fermeture ne doit rien rouvrir.
+    if (!win || win.isDestroyed()) return;
     if (downloadsWindow && !downloadsWindow.isDestroyed()) {
-        downloadsWindow.focus();
         updateDownloadsWindowContent();
+        // Restaure, passe devant sans « alwaysOnTop » permanent, sinon fait clignoter.
+        bringWindowToFront(downloadsWindow);
         return;
     }
 
@@ -3658,6 +3678,7 @@ ipcMain.on('open-downloads-window', () => {
         title: tr('downloads.title').replace(/^📥\s*/, ''),
         backgroundColor: isDarkModeForced ? '#1e1e1e' : '#f9fafb',
         autoHideMenuBar: true,
+        show: false,
         webPreferences: {
             preload: path.join(__dirname, 'preload-downloads.js'),
             nodeIntegration: false,
@@ -3669,6 +3690,7 @@ ipcMain.on('open-downloads-window', () => {
     const thisWindow = downloadsWindow; 
     // La liste n'est envoyée qu'une fois la page prête : sans cela la fenêtre reste vide.
     thisWindow.webContents.on('did-finish-load', updateDownloadsWindowContent);
+    thisWindow.once('ready-to-show', () => bringWindowToFront(thisWindow));
     thisWindow.loadFile(path.join(__dirname, 'downloads.html'));
 
     // 📥 APPARITION : Informe l'IHM si la fenêtre pwdWindow existe
@@ -3688,8 +3710,14 @@ ipcMain.on('open-downloads-window', () => {
         });
     }
 
+    // Fichier supprimé ou déplacé pendant que la fenêtre est ouverte.
+    const availabilityTimer = setInterval(() => {
+        if (downloadsAvailabilitySignature() !== downloadsAvailability) updateDownloadsWindowContent();
+    }, 1500);
+
     // 📥 DISPARITION : Informe l'IHM qu'elle se ferme pour relâcher le bouton
     thisWindow.on('closed', () => {
+        clearInterval(availabilityTimer);
         if (downloadsWindow === thisWindow) downloadsWindow = null;
         if (win && !win.isDestroyed()) {
             win.webContents.send("downloads-window-state", false);
@@ -3710,7 +3738,8 @@ function isFromDownloadsWindow(event) {
 ipcMain.on('downloads-open-file', async (event, id) => {
     if (!isFromDownloadsWindow(event)) return;
     const entry = findDownloadEntry(id);
-    if (!entry || entry.state !== 'completed' || !entry.path) return;
+    if (!entry || entry.state !== 'completed') return;
+    if (!isFileAvailable(entry.path)) return updateDownloadsWindowContent();
     if (security.isDangerousFile(entry.path)) {
         const fr = currentLanguage === 'fr';
         const { response } = await dialog.showMessageBox(downloadsWindow, {
@@ -3724,6 +3753,8 @@ ipcMain.on('downloads-open-file', async (event, id) => {
                 : 'This file can run code on your computer. Open it?'
         });
         if (response !== 1) return;
+        // Le fichier a pu disparaître pendant la confirmation.
+        if (!isFileAvailable(entry.path)) return updateDownloadsWindowContent();
     }
     const error = await shell.openPath(entry.path);
     if (error) console.error(error);
@@ -3732,7 +3763,9 @@ ipcMain.on('downloads-open-file', async (event, id) => {
 ipcMain.on('downloads-open-folder', (event, id) => {
     if (!isFromDownloadsWindow(event)) return;
     const entry = findDownloadEntry(id);
-    if (entry && entry.path) shell.showItemInFolder(entry.path);
+    if (!entry) return;
+    if (!isFileAvailable(entry.path)) return updateDownloadsWindowContent();
+    shell.showItemInFolder(entry.path);
 });
 
 ipcMain.on('downloads-cancel', (event, id) => {
@@ -3793,7 +3826,17 @@ function registerDownloadHandler(session) {
         // Visible dès le début ; une fenêtre déjà ouverte ne reprend pas le focus.
         if (!downloadsWindow || downloadsWindow.isDestroyed()) ipcMain.emit('open-downloads-window');
 
+        // La boîte « Enregistrer sous » appartient à la fenêtre principale : à sa fermeture,
+        // le système réactive celle-ci. On repasse alors devant, une seule fois par téléchargement.
+        let raised = false;
+        const raiseAfterSaveDialog = () => {
+            if (raised || !downloadsWindow || downloadsWindow.isDestroyed()) return;
+            raised = true;
+            bringWindowToFront(downloadsWindow);
+        };
+
         item.on('updated', (_event, state) => {
+            if (item.getSavePath()) raiseAfterSaveDialog();
             entry.received = item.getReceivedBytes();
             entry.total = item.getTotalBytes();
             entry.path = item.getSavePath() || entry.path;
@@ -3802,6 +3845,7 @@ function registerDownloadHandler(session) {
         });
 
         item.once('done', (_event, state) => {
+            raiseAfterSaveDialog();
             entry.state = state === 'completed' ? 'completed' : (state === 'cancelled' ? 'cancelled' : 'interrupted');
             entry.path = item.getSavePath() || entry.path;
             entry.received = item.getReceivedBytes();
@@ -8174,6 +8218,8 @@ win.on('close', (e) => {
     
     // quand la fenêtre principale est détruite par l'utilisateur
     win.on('closed', () => {
+        if (downloadsWindow && !downloadsWindow.isDestroyed()) downloadsWindow.destroy();
+
         // Ferme la fenêtre d'historique si elle existe
         if (global.historyWindow && !global.historyWindow.isDestroyed()) {
             global.historyWindow.close();
@@ -9564,6 +9610,17 @@ ipcMain.handle("find-in-page", (event, { panelId, text, action = "start" } = {})
 
 
 app.on('will-quit', () => {
+    // Les téléchargements coupés par l'arrêt restent dans l'historique comme interrompus.
+    if (liveDownloadItems.size) {
+        for (const entry of downloadsList) {
+            if (liveDownloadItems.has(entry.id)) entry.state = 'interrupted';
+        }
+        try {
+            fs.writeFileSync(getDownloadsPath(), JSON.stringify(downloadsList.filter((entry) => !entry.isPrivate)));
+        } catch (error) {
+            console.error('Historique des téléchargements non enregistré :', error);
+        }
+    }
     if (sessionSaveTimer) {
         clearTimeout(sessionSaveTimer);
         sessionSaveTimer = null;

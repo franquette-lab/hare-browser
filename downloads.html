@@ -10,6 +10,7 @@
         h2 { margin: 0; font-size: 14px; }
         button { font: inherit; font-size: 11px; padding: 3px 8px; border-radius: 4px; cursor: pointer; border: 1px solid #d1d5db; background: #fff; color: #374151; }
         button:hover { background: #e5e7eb; }
+        button:disabled { opacity: 0.4; cursor: default; pointer-events: none; }
         .item { border: 1px solid #e5e7eb; border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; }
         .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
         .name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -47,9 +48,10 @@ function formatSize(bytes) {
     return value.toFixed(unit === 0 ? 0 : 1) + " " + units[unit];
 }
 
-function makeButton(label, onClick) {
+function makeButton(label, onClick, disabled = false) {
     const button = document.createElement("button");
     button.textContent = label;
+    button.disabled = disabled;
     button.addEventListener("click", onClick);
     return button;
 }
@@ -111,8 +113,8 @@ window.downloadsApi.onRender(({ list, isDarkMode }) => {
         if (entry.state === "progressing") {
             actions.appendChild(makeButton("Annuler", () => window.downloadsApi.cancel(entry.id)));
         } else {
-            if (entry.path && entry.state === "completed") actions.appendChild(makeButton(window.HareI18n.t("downloads.openFile", document.documentElement.lang || "en"), () => window.downloadsApi.openFile(entry.id)));
-            if (entry.path) actions.appendChild(makeButton("Ouvrir le dossier", () => window.downloadsApi.openFolder(entry.id)));
+            if (entry.path && entry.state === "completed") actions.appendChild(makeButton(window.HareI18n.t("downloads.openFile", document.documentElement.lang || "en"), () => window.downloadsApi.openFile(entry.id), !entry.fileExists));
+            if (entry.path) actions.appendChild(makeButton("Ouvrir le dossier", () => window.downloadsApi.openFolder(entry.id), !entry.fileExists));
             actions.appendChild(makeButton("✕", () => window.downloadsApi.remove(entry.id)));
         }
 

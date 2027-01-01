@@ -68,6 +68,23 @@ test('rendu Markdown : HTML malveillant échappé', () => {
     assert.doesNotMatch(out, /<(img|script|svg)/i);
 });
 
+test('téléchargements : fichier vérifié avant ouverture, fenêtre détruite avec le navigateur', () => {
+    const main = read('main.js');
+    assert.equal(main.match(/!isFileAvailable\(entry\.path\)/g).length, 3);
+    assert.match(main, /downloadsWindow\.destroy\(\)/);
+    assert.match(main, /clearInterval\(availabilityTimer\)/);
+    assert.match(read('downloads.html'), /button\.disabled = disabled/);
+});
+
+test('téléchargements : premier plan sans alwaysOnTop permanent', () => {
+    const main = read('main.js');
+    const start = main.indexOf("ipcMain.on('open-downloads-window'");
+    const opening = main.slice(start, main.indexOf("thisWindow.on('closed'", start));
+    assert.equal(opening.match(/bringWindowToFront\(/g).length, 2);
+    assert.doesNotMatch(opening, /alwaysOnTop: true|parent:/);
+    assert.match(main, /raiseAfterSaveDialog\(\);\n\s*entry\.state|raiseAfterSaveDialog\(\);\r\n\s*entry\.state/);
+});
+
 test('téléchargements : liste envoyée au chargement, toutes les sessions suivies', () => {
     const main = read('main.js');
     assert.match(main, /thisWindow\.webContents\.on\('did-finish-load', updateDownloadsWindowContent\)/);

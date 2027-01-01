@@ -140,6 +140,7 @@
       "!tests/**/*",
       "!smoke-electron.js",
       "!smoke-downloads.js",
+      "!smoke-downloads-focus.js",
       "!smoke-electron-linux.js",
       "!installer/**/*",
       "!scripts/audit-installer-nsh.js",
