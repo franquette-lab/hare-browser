@@ -67,3 +67,9 @@ test('rendu Markdown : HTML malveillant échappé', () => {
     const out = render('<img src=x onerror=alert(1)>\n| <script>x</script> |\n**<svg onload=1>**');
     assert.doesNotMatch(out, /<(img|script|svg)/i);
 });
+
+test('téléchargements : liste envoyée au chargement, toutes les sessions suivies', () => {
+    const main = read('main.js');
+    assert.match(main, /thisWindow\.webContents\.on\('did-finish-load', updateDownloadsWindowContent\)/);
+    assert.match(main, /app\.on\('session-created', prepareSession\)/);
+});

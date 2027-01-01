@@ -801,8 +801,13 @@ function securePermissions(targetSession) {
     });
 }
 
-app.on('session-created', securePermissions);
-app.whenReady().then(() => securePermissions(session.defaultSession));
+// Toute session, y compris privée restaurée ou importée : permissions et suivi des téléchargements.
+function prepareSession(targetSession) {
+    securePermissions(targetSession);
+    registerDownloadHandler(targetSession);
+}
+app.on('session-created', prepareSession);
+app.whenReady().then(() => prepareSession(session.defaultSession));
 const SEARCH_ENGINE_HOST = "129.151.254.175";
 
 // === CONFIGURATION DU BLOQUEUR DE PUBLICITÉS (ADBLOCKER) ===
@@ -3662,6 +3667,8 @@ ipcMain.on('open-downloads-window', () => {
     });
 
     const thisWindow = downloadsWindow; 
+    // La liste n'est envoyée qu'une fois la page prête : sans cela la fenêtre reste vide.
+    thisWindow.webContents.on('did-finish-load', updateDownloadsWindowContent);
     thisWindow.loadFile(path.join(__dirname, 'downloads.html'));
 
     // 📥 APPARITION : Informe l'IHM si la fenêtre pwdWindow existe
@@ -3774,7 +3781,7 @@ function registerDownloadHandler(session) {
             received: 0,
             total: item.getTotalBytes(),
             startedAt: Date.now(),
-            isPrivate: panelNode?.isPrivate === true
+            isPrivate: panelNode?.isPrivate === true || !session.isPersistent()
         };
         downloadsList.unshift(entry);
         while (downloadsList.length > MAX_DOWNLOAD_ENTRIES) {
@@ -3783,6 +3790,8 @@ function registerDownloadHandler(session) {
         }
         liveDownloadItems.set(entry.id, item);
         notifyDownloadsChanged(true);
+        // Visible dès le début ; une fenêtre déjà ouverte ne reprend pas le focus.
+        if (!downloadsWindow || downloadsWindow.isDestroyed()) ipcMain.emit('open-downloads-window');
 
         item.on('updated', (_event, state) => {
             entry.received = item.getReceivedBytes();
