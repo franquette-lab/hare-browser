@@ -18,3 +18,4 @@ images/OLD/
 *.patch
 dist/
 out/
+DOCS/
