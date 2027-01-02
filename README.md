@@ -17,7 +17,7 @@
 
 ## 📥 Download & Installation
 
-Get official installers via **[GitHub Releases](https://github.com)**, **[SourceForge](https://sourceforge.net)**, or the **[Snap Store](https://snapcraft.io)**:
+Get official installers via **[GitHub Releases](https://github.com/franquette-lab/hare-browser/releases/)**, **[SourceForge](https://sourceforge.net/projects/hare-browser/)**, or the **[Snap Store](https://snapcraft.io/hare-browser)**:
 
 - **Windows (x64):** Download `Hare-Browser-Setup-1.0.5.exe` and run the installer.
 - **macOS (Apple Silicon & Intel):** Download `Hare-Browser-1.0.5-arm64.dmg` (M1–M4) or `Hare-Browser-1.0.5-x64.dmg` (Intel), drag to Applications, and on first launch **Right-click → Open** (to bypass Gatekeeper).
