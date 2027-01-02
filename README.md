@@ -1,6 +1,6 @@
 # Hare Browser
 
-**[📥 Latest Release (v1.0.5)](https://github.com)** • **[📦 Download on SourceForge](https://sourceforge.net)** • **[🐧 Install on Snap Store](https://snapcraft.io)** • **[📄 MIT License](LICENSE)**
+**[📥 Latest Release (v1.0.5)](https://github.com/franquette-lab/hare-browser/releases/)** • **[📦 Download on SourceForge](https://sourceforge.net/projects/hare-browser/)** • **[🐧 Install on Snap Store](https://snapcraft.io/hare-browser)** • **[📄 MIT License](LICENSE)**
 
 **Hare Browser** is a privacy-focused multi-tile web browser for Windows and Linux, featuring split-view workspaces, a floating navigation bar, built-in ad/tracker blocking, and a local AI assistant powered by [Ollama](https://ollama.com).
 
