@@ -129,7 +129,10 @@ function verifySnapContents(reader, { expectedBase = "core24", appName = "hare-b
     if (expectedVersion) add("version", topLevelScalar(yaml, "version") === expectedVersion, `version : ${topLevelScalar(yaml, "version")} (attendu : ${expectedVersion})`);
 
     const app = appInfo(yaml, appName);
-    add("app", !!app && /(^|\s)app\/hare-browser(\s|$)/.test(app.command || ""), `application « ${appName} » : commande « ${app && app.command} »`);
+    const cmd = (app && app.command) || "";
+    const cmdScript = cmd === "command.sh" && files.has("command.sh") ? (reader.read("command.sh") || Buffer.alloc(0)).toString("utf8") : "";
+    const validCmd = /(^|\s)app\/hare-browser(\s|$)/.test(cmd) || (cmd === "command.sh" && /\$SNAP\/app\/hare-browser/.test(cmdScript));
+    add("app", !!app && validCmd, `application « ${appName} » : commande « ${app && app.command} »`);
     const plugs = app ? app.plugs : [];
     for (const plug of REQUIRED_PLUGS) add(`plug:${plug}`, plugs.includes(plug), `plug ${plug} ${plugs.includes(plug) ? "déclaré" : "MANQUANT"}`);
 
@@ -148,7 +151,7 @@ function verifySnapContents(reader, { expectedBase = "core24", appName = "hare-b
     }
 
     add("electron-binary", files.has("app/hare-browser"), "app/hare-browser " + (files.has("app/hare-browser") ? "présent" : "ABSENT"));
-    add("chrome-sandbox", files.has("app/chrome-sandbox"), "app/chrome-sandbox " + (files.has("app/chrome-sandbox") ? "présent" : "ABSENT"));
+    // Depuis Electron 44.13+, chrome-sandbox n’est plus embarqué sous Linux (--no-sandbox via command.sh)
 
     // Bibliothèques empaquetées (stage-packages) et polices
     const libs = [["libnss3", /^usr\/lib\/[^/]+\/libnss3\.so/], ["libnspr4", /^usr\/lib\/[^/]+\/libnspr4\.so/], ["libsecret", /^usr\/lib\/[^/]+\/libsecret-1\.so/]];

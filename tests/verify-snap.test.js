@@ -145,7 +145,7 @@ test("polices, bibliothèques empaquetées, binaire Electron et module natif du 
     assert.deepEqual(failedIds(run({ drop: ["app/resources/app.asar.unpacked/node_modules/@napi-rs/keyring-linux-x64-gnu/keyring.linux-x64-gnu.node"] })), ["keyring-native"]);
 });
 
-test("version : un snap qui n'est pas en 1.0.4 est refusé", () => {
+test("version : un snap qui n'est pas à la version attendue est refusé", () => {
     assert.ok(failedIds(run({ yamlOptions: { version: "1.0.3" } })).includes("version"));
 });
 
