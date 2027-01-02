@@ -2,7 +2,7 @@
 
 **[📥 Latest Release (v1.0.5)](https://github.com/franquette-lab/hare-browser/releases/)** • **[📦 Download on SourceForge](https://sourceforge.net/projects/hare-browser/)** • **[🐧 Install on Snap Store](https://snapcraft.io/hare-browser)** • **[📄 MIT License](LICENSE)**
 
-**Hare Browser** is a privacy-focused multi-tile web browser for Windows and Linux, featuring split-view workspaces, a floating navigation bar, built-in ad/tracker blocking, and a local AI assistant powered by [Ollama](https://ollama.com).
+**Hare Browser** is a privacy-focused multi-tile web browser for Windows, macOS, and Linux, featuring split-view workspaces, a floating navigation bar, built-in ad/tracker blocking, and a local AI assistant powered by [Ollama](https://ollama.com).
 
 ---
 
@@ -20,6 +20,7 @@
 Get official installers via **[GitHub Releases](https://github.com)**, **[SourceForge](https://sourceforge.net)**, or the **[Snap Store](https://snapcraft.io)**:
 
 - **Windows (x64):** Download `Hare-Browser-Setup-1.0.5.exe` and run the installer.
+- **macOS (Apple Silicon & Intel):** Download `Hare-Browser-1.0.5-arm64.dmg` (M1–M4) or `Hare-Browser-1.0.5-x64.dmg` (Intel), drag to Applications, and on first launch **Right-click → Open** (to bypass Gatekeeper).
 - **Linux (Snap Store):** Install directly on Ubuntu and Snap-enabled distributions with:
   ```bash
   sudo snap install hare-browser
@@ -31,7 +32,7 @@ Get official installers via **[GitHub Releases](https://github.com)**, **[Source
 
 ## 🤖 Local AI & Development
 
-- **Ollama Setup:** Hare Browser can automatically download, install, and start Ollama locally (`http://127.0.0.1:11434`) on both Windows and Linux without requiring `sudo`, or connect to an existing local instance.
+- **Ollama Setup:** Hare Browser can automatically download, install, and start Ollama locally (`http://127.0.0.1:11434`) on Windows, macOS, and Linux without requiring `sudo`, or connect to an existing local instance.
 - **Build from Source:** Requires Node.js 22+ and npm (`git clone https://github.com`, `npm install`, `npm start`).
 
 ---
