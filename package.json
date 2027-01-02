@@ -6,7 +6,7 @@
   "license": "MIT",
   "author": "Franquette <alabonnefranquette.albf@gmail.com>",
   "type": "commonjs",
-    "scripts": {
+  "scripts": {
     "start": "electron .",
     "test": "node --test --test-force-exit --test-timeout=60000 \"tests/*.test.js\"",
     "test:smoke": "electron smoke-electron.js",
@@ -18,8 +18,9 @@
     "dist:web": "electron-builder --windows nsis-web:x64",
     "dist:store": "electron-builder --win appx --x64",
     "dist:linux": "electron-builder --linux --x64",
-    "dist:all": "electron-builder --win --linux --x64"
-    },
+    "dist:all": "electron-builder --win --linux --x64",
+    "dist:mac": "electron-builder --mac dmg zip"
+  },
   "keywords": [],
   "dependencies": {
     "@napi-rs/keyring": "^2.1.2",
@@ -106,7 +107,9 @@
       "base": "core24",
       "core24": {
         "useLXD": true,
-        "extensions": ["gnome"],
+        "extensions": [
+          "gnome"
+        ],
         "confinement": "strict",
         "plugs": [
           "browser-support",
@@ -118,7 +121,10 @@
           "cups-control",
           "password-manager-service"
         ],
-        "stagePackages": ["default", "fonts-liberation"]
+        "stagePackages": [
+          "default",
+          "fonts-liberation"
+        ]
       }
     },
     "nsisWeb": {
@@ -147,7 +153,32 @@
       "!scripts/check-installer-no-ollama.js",
       "!scripts/verify-snap.js",
       "!docs/**/*"
-    ]
+    ],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "icon": "build/icon.png",
+      "identity": null,
+      "hardenedRuntime": false,
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ]
+    },
+    "dmg": {
+      "artifactName": "Hare-Browser-${version}-${arch}.${ext}"
+    }
   },
   "desktopName": "com.harebrowser.app",
   "homepage": "https://github.com/franquette-lab/hare-browser"
